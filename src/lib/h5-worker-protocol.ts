@@ -12,6 +12,7 @@ import type {
   NexusFileType,
   DetectorPanelInfo,
   LauetofPanelInfo,
+  FileWriteState,
 } from "./h5wasm-loader";
 import type { Panel3D } from "./panel3d";
 
@@ -19,6 +20,8 @@ export interface OpenResult {
   fileType: NexusFileType;
   panels: DetectorPanelInfo[];
   lauetofPanels: LauetofPanelInfo[];
+  /** Superblock writer flags; drives the "being written" header badge. */
+  writeState: FileWriteState;
 }
 
 export interface Panels3DResult {

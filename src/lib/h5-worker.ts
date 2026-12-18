@@ -83,7 +83,8 @@ function nearestBin(bins: Float64Array, center: number): number {
 async function handleOpen(file: File): Promise<OpenResult> {
   closeFile();
   progress("Opening HDF5 file…", 0);
-  h5file = await openFileLazy(file);
+  const opened = await openFileLazy(file);
+  h5file = opened.h5;
 
   progress("Detecting file type…", 0);
   const fileType = detectFileType(h5file);
@@ -93,7 +94,7 @@ async function handleOpen(file: File): Promise<OpenResult> {
   } else {
     panels = findDetectorPanels(h5file);
   }
-  return { fileType, panels, lauetofPanels };
+  return { fileType, panels, lauetofPanels, writeState: opened.writeState };
 }
 
 function handleLoadEventPanels(numBins: number): LoadEventPanelsResult {

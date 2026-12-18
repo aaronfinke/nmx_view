@@ -14,6 +14,7 @@ import type {
   NexusFileType,
   DetectorPanelInfo,
   LauetofPanelInfo,
+  FileWriteState,
 } from "./lib/h5wasm-loader";
 import type { DetectorImageResult, BoxRegion } from "./lib/event-data";
 import type { Panel3D } from "./lib/panel3d";
@@ -102,6 +103,7 @@ function App() {
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadProgressLabel, setLoadProgressLabel] = useState("");
   const [fileName, setFileName] = useState("");
+  const [writeState, setWriteState] = useState<FileWriteState | null>(null);
   const [viewMode, setViewMode] = useState<"overview" | "3d" | number>("overview");
   const [panels3d, setPanels3d] = useState<Panel3D[]>([]);
   const [showHelp, setShowHelp] = useState(false);
@@ -395,9 +397,15 @@ function App() {
         browserFileRef.current = file;
         setFileName(file.name);
         const client = getClient();
-        const { fileType: detectedType, panels: foundPanels, lauetofPanels: foundLauetof } =
-          await client.open(file);
+        setWriteState(null);
+        const {
+          fileType: detectedType,
+          panels: foundPanels,
+          lauetofPanels: foundLauetof,
+          writeState: foundWriteState,
+        } = await client.open(file);
         setFileType(detectedType);
+        setWriteState(foundWriteState);
 
         setLoadProgress(0);
         setLoadProgressLabel("Starting...");
@@ -484,9 +492,14 @@ function App() {
     try {
       const file = browserFileRef.current;
       const client = getClient();
-      const { fileType: detectedType, panels: foundPanels, lauetofPanels: foundLauetof } =
-        await client.open(file);
+      const {
+        fileType: detectedType,
+        panels: foundPanels,
+        lauetofPanels: foundLauetof,
+        writeState: foundWriteState,
+      } = await client.open(file);
       setFileType(detectedType);
+      setWriteState(foundWriteState);
       setLoadProgress(0);
       setLoadProgressLabel("Reloading...");
 
@@ -739,6 +752,20 @@ function App() {
       <header className="app-header">
         <h1>NMX Event Data Viewer</h1>
         {fileName && <span className="file-name-badge">{fileName}</span>}
+        {fileName && writeState?.openForWrite && (
+          <span
+            className="write-state-badge"
+            title={
+              "The HDF5 superblock says a writer still has this file open" +
+              (writeState.swmrWrite ? " in SWMR mode" : "") +
+              ": it is still being written, or the writer stopped without closing it." +
+              (writeState.openedSwmrRead ? " Opened read-only in SWMR-read mode." : "") +
+              " Data may be incomplete; Reload picks up what has been written since."
+            }
+          >
+            ● File being written
+          </span>
+        )}
         <div className="controls">
           <button
             ref={newFileBtnRef}
@@ -747,6 +774,7 @@ function App() {
               void clientRef.current?.close();
               browserFileRef.current = null;
               setFileName("");
+              setWriteState(null);
               setFileType("unknown");
               setPanels([]);
               setLauetofPanels([]);
