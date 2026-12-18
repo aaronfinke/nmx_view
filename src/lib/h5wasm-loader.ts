@@ -46,12 +46,92 @@ export async function initH5Wasm(): Promise<void> {
   return h5wasmReady;
 }
 
-export async function openFile(file: File): Promise<H5File> {
+// ── Superblock status flags / SWMR ───────────────────────────
+
+/**
+ * Writer state recorded in the superblock's file-consistency flags.
+ *
+ * Superblock v2/v3 keeps one status byte at signature + 11: bit 0 = open for
+ * write, bit 2 = open for SWMR write. A writer clears it on a clean close, so a
+ * set bit means the file is still being written (NMX's file-writer writes in
+ * SWMR mode) or the writer died without closing it. v0/v1 superblocks carry no
+ * such flags and always read as clean.
+ */
+export interface FileWriteState {
+  /** Writer has not closed the file: still being written, or it crashed. */
+  openForWrite: boolean;
+  /** That writer was SWMR, so a SWMR-read open is allowed. */
+  swmrWrite: boolean;
+  /** The file was opened in h5wasm's "Sr" (SWMR read) mode. */
+  openedSwmrRead: boolean;
+}
+
+const HDF5_SIGNATURE = [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a];
+/** The superblock sits at 0 or after a userblock of 512, 1024, 2048, … bytes. */
+const SUPERBLOCK_SEARCH_LIMIT = 1 << 16;
+
+function readStatusFlags(bytes: Uint8Array): { openForWrite: boolean; swmrWrite: boolean } {
+  for (let off = 0; off + 12 <= bytes.length; off = off === 0 ? 512 : off * 2) {
+    if (!HDF5_SIGNATURE.every((b, i) => bytes[off + i] === b)) continue;
+    const version = bytes[off + 8];
+    if (version < 2) break;
+    const flags = bytes[off + 11];
+    return { openForWrite: (flags & 0x05) !== 0, swmrWrite: (flags & 0x04) !== 0 };
+  }
+  return { openForWrite: false, swmrWrite: false };
+}
+
+async function readFileStatusFlags(file: File) {
+  const head = await file.slice(0, SUPERBLOCK_SEARCH_LIMIT).arrayBuffer();
+  return readStatusFlags(new Uint8Array(head));
+}
+
+export interface OpenedFile {
+  h5: H5File;
+  writeState: FileWriteState;
+}
+
+/**
+ * Open read-only, falling back to SWMR read.
+ *
+ * HDF5 refuses a plain read-only open while the status flags say a writer holds
+ * the file — and h5wasm does not throw on that, it hands back a File with a
+ * negative id. A SWMR reader is exactly the case HDF5 allows alongside a SWMR
+ * writer, so retry in "Sr" mode. A non-SWMR writer that never closed the file
+ * cannot be opened either way: that needs `h5clear -s`.
+ */
+function openReadOnly(
+  path: string,
+  flags: { openForWrite: boolean; swmrWrite: boolean }
+): OpenedFile {
+  const plain = new H5File(path, "r");
+  if (plain.file_id >= 0n) {
+    return { h5: plain, writeState: { ...flags, openedSwmrRead: false } };
+  }
+
+  const swmr = new H5File(path, "Sr");
+  if (swmr.file_id >= 0n) {
+    console.warn(`${path}: opened in SWMR-read mode (writer has not closed the file)`);
+    return { h5: swmr, writeState: { ...flags, openedSwmrRead: true } };
+  }
+
+  if (flags.openForWrite) {
+    throw new Error(
+      "File was not closed by its writer and is not SWMR, so HDF5 will not open it. " +
+        "Run `h5clear -s <file>` on a copy, then load that."
+    );
+  }
+  throw new Error("HDF5 could not open this file.");
+}
+
+export async function openFile(file: File): Promise<OpenedFile> {
   await initH5Wasm();
   const buf = await file.arrayBuffer();
   const filename = file.name;
-  FS!.writeFile(filename, new Uint8Array(buf));
-  return new H5File(filename, "r");
+  const bytes = new Uint8Array(buf);
+  const flags = readStatusFlags(bytes.subarray(0, SUPERBLOCK_SEARCH_LIMIT));
+  FS!.writeFile(filename, bytes);
+  return openReadOnly(filename, flags);
 }
 
 const WORKERFS_MOUNT = "/work";
@@ -71,7 +151,7 @@ let workerfsMounted = false;
  * because it reads through `FileReaderSync`. Falls back to the copying path
  * elsewhere, so this stays safe to call from anywhere.
  */
-export async function openFileLazy(file: File): Promise<H5File> {
+export async function openFileLazy(file: File): Promise<OpenedFile> {
   await initH5Wasm();
   const fs = FS as unknown as {
     filesystems: Record<string, unknown>;
@@ -95,9 +175,10 @@ export async function openFileLazy(file: File): Promise<H5File> {
   }
   try { fs.mkdir(WORKERFS_MOUNT); } catch { /* EEXIST */ }
 
+  const flags = await readFileStatusFlags(file);
   fs.mount(workerfs, { files: [file] }, WORKERFS_MOUNT);
   workerfsMounted = true;
-  return new H5File(`${WORKERFS_MOUNT}/${file.name}`, "r");
+  return openReadOnly(`${WORKERFS_MOUNT}/${file.name}`, flags);
 }
 
 // ── File type detection ──────────────────────────────────────
