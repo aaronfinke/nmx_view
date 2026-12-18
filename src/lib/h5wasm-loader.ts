@@ -554,6 +554,20 @@ export interface DetectorPanelInfo {
   detectorShape: [number, number];
   pixelIdMin: number;
   pixelIdMax: number;
+  /**
+   * The group is an NXmonitor, not an NXdetector. Beam monitors can carry event
+   * data too; they stay selectable on their own but are kept out of the
+   * overview grid, its auto colour scale and its event totals.
+   */
+  isMonitor: boolean;
+}
+
+/** A group's NX_class attribute, or "" when it has none. */
+function nxClassOf(group: H5Group): string {
+  const val = group.attrs?.["NX_class"]?.value;
+  if (typeof val === "string") return val.trim();
+  if (val instanceof Uint8Array) return new TextDecoder().decode(val).trim();
+  return "";
 }
 
 export function findDetectorPanels(h5file: H5File): DetectorPanelInfo[] {
@@ -573,6 +587,7 @@ export function findDetectorPanels(h5file: H5File): DetectorPanelInfo[] {
 
     const eventIdDs = evGroup.get("event_id") as H5Dataset | null;
     if (!eventIdDs) continue;
+    const isMonitor = nxClassOf(child) === "NXmonitor";
 
     // Look for detector_number in the panel group (not necessarily the event data group)
     let detNumDs = h5file.get(`${panelPath}/detector_number`) as H5Dataset | undefined;
@@ -591,6 +606,7 @@ export function findDetectorPanels(h5file: H5File): DetectorPanelInfo[] {
           detectorShape: [ny, nx],
           pixelIdMin: 0,
           pixelIdMax: ny * nx - 1,
+          isMonitor,
         });
         continue;
       }
@@ -606,6 +622,7 @@ export function findDetectorPanels(h5file: H5File): DetectorPanelInfo[] {
           detectorShape: [grid.ny, grid.nx],
           pixelIdMin: grid.idStart,
           pixelIdMax: grid.idStart + grid.nx * grid.ny - 1,
+          isMonitor,
         });
         continue;
       }
@@ -625,6 +642,7 @@ export function findDetectorPanels(h5file: H5File): DetectorPanelInfo[] {
       detectorShape: detShape,
       pixelIdMin: 0,
       pixelIdMax: detShape[0] * detShape[1] - 1,
+      isMonitor,
     });
   }
 

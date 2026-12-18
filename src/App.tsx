@@ -77,6 +77,27 @@ function useChartSize(panelCount: number, isOverview: boolean, extraWidthReserve
   return size;
 }
 
+/** Events in the detector panels' images, leaving out NXmonitors. */
+function detectorEventTotal(
+  images: (DetectorImageResult | null)[],
+  panels: DetectorPanelInfo[]
+): number {
+  let total = 0;
+  images.forEach((img, i) => {
+    if (img && !panels[i]?.isMonitor) total += img.totalEvents;
+  });
+  return total;
+}
+
+/** "4 panels", or "4 panels + 2 monitors" when the file has event monitors. */
+function panelCountLabel(panels: DetectorPanelInfo[]): string {
+  const monitors = panels.filter((p) => p.isMonitor).length;
+  const detectors = panels.length - monitors;
+  return monitors > 0
+    ? `${detectors} panels + ${monitors} monitor${monitors === 1 ? "" : "s"}`
+    : `${detectors} panels`;
+}
+
 function App() {
   const RECOMPUTE_OVERLAY_DELAY_MS = 1000;
   const [loading, setLoading] = useState(false);
@@ -157,7 +178,19 @@ function App() {
     };
   }, [hasPanels]);
 
-  const activePanelCount = fileType === "NXlauetof" ? lauetofPanels.length : panels.length;
+  /**
+   * Panels the overview grid shows: every panel except NXmonitors. Beam
+   * monitors can carry event data and stay selectable in the View menu, but
+   * they are not detector panels and would skew the shared colour scale.
+   */
+  const overviewIndices = useMemo(
+    () =>
+      fileType === "NXlauetof"
+        ? lauetofPanels.map((_, i) => i)
+        : panels.flatMap((p, i) => (p.isMonitor ? [] : [i])),
+    [fileType, panels, lauetofPanels]
+  );
+  const activePanelCount = overviewIndices.length;
   /** Panel name → current image, so the 3D view can texture by name. */
   const imagesByName = useMemo(() => {
     const m = new Map<string, DetectorImageResult>();
@@ -205,6 +238,9 @@ function App() {
   // have to be merged onto the current set; reading that (and the event total)
   // out of a setState updater would depend on when React runs it.
   const detectorImagesRef = useRef<(DetectorImageResult | null)[]>([]);
+  // Mirrors `panels` for callbacks that sum events over detector panels only.
+  const panelsRef = useRef<DetectorPanelInfo[]>([]);
+  panelsRef.current = panels;
   const browserFileRef = useRef<File | null>(null);
   // Last box region a TOF profile was computed for — avoids recomputing when
   // onBoxDrawn re-fires only because the underlying image changed.
@@ -293,9 +329,7 @@ function App() {
     const merged = [...detectorImagesRef.current];
     incoming.forEach((img, i) => { if (img) merged[i] = img; });
     applyImages(merged);
-    let totalEvents = 0;
-    for (const img of merged) totalEvents += img?.totalEvents ?? 0;
-    return totalEvents;
+    return detectorEventTotal(merged, panelsRef.current);
   }, [applyImages]);
 
   /**
@@ -344,9 +378,9 @@ function App() {
 
       setLoadProgress(100);
       setLoadProgressLabel("Done!");
-      const totalEvents = images.reduce((sum, img) => sum + (img?.totalEvents ?? 0), 0);
+      const totalEvents = detectorEventTotal(images, foundPanels);
       setStatus(
-        `Loaded ${foundPanels.length} panels — ${totalEvents.toLocaleString()} events`
+        `Loaded ${panelCountLabel(foundPanels)} — ${totalEvents.toLocaleString()} events`
       );
     },
     [numBins, applyImages, loadPanels3D]
@@ -554,7 +588,7 @@ function App() {
             if (recomputeRunIdRef.current !== runId) return;
             const totalEvents = mergeImages(images);
             setStatus(
-              `${panels.length} panels — ${totalEvents.toLocaleString()} events in TOF range`
+              `${panelCountLabel(panels)} — ${totalEvents.toLocaleString()} events in TOF range`
             );
           }
         } catch (err) {
@@ -571,10 +605,15 @@ function App() {
   // Compute auto domain: min=0, max=min(vals.max(), mu + 2*sigma)
   const LOG_SCALES: readonly string[] = [ScaleType.Log, ScaleType.SymLog];
   const autoDomain: Domain = useMemo(() => {
-    // Gather all non-zero pixel values across all panels
+    // Gather non-zero pixel values across the detector panels. A monitor shown
+    // on its own scales to itself; monitors never feed the detectors' scale.
+    const viewingMonitor =
+      typeof viewMode === "number" && fileType !== "NXlauetof" && panels[viewMode]?.isMonitor;
+    const sources = viewingMonitor ? [viewMode] : overviewIndices;
     const allVals: number[] = [];
     let valMax = 0;
-    for (const img of detectorImages) {
+    for (const i of sources) {
+      const img = detectorImages[i];
       if (!img) continue;
       for (let j = 0; j < img.image.length; j++) {
         const v = img.image[j];
@@ -593,7 +632,7 @@ function App() {
     const sigma = Math.sqrt(sumSq / n);
     const hi = Math.min(valMax, mu + 2 * sigma);
     return [0, Math.max(hi, 1)];
-  }, [detectorImages]);
+  }, [detectorImages, viewMode, fileType, panels, overviewIndices]);
 
   const sharedDomain: Domain = useMemo(() => {
     let lo = autoDomain[0];
@@ -819,11 +858,24 @@ function App() {
             >
               <option value="overview">Overview</option>
               {panels3d.length > 0 && <option value="3d">3D instrument</option>}
-              {(fileType === "NXlauetof" ? lauetofPanels : panels).map((p, i) => (
-                <option key={p.path} value={i}>
-                  {p.name}
-                </option>
-              ))}
+              {(fileType === "NXlauetof" ? lauetofPanels : panels).map((p, i) =>
+                "isMonitor" in p && p.isMonitor ? null : (
+                  <option key={p.path} value={i}>
+                    {p.name}
+                  </option>
+                )
+              )}
+              {fileType !== "NXlauetof" && panels.some((p) => p.isMonitor) && (
+                <optgroup label="Monitors">
+                  {panels.map((p, i) =>
+                    p.isMonitor ? (
+                      <option key={p.path} value={i}>
+                        {p.name}
+                      </option>
+                    ) : null
+                  )}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -889,7 +941,9 @@ function App() {
               <div className={`detector-panels-grid ${isOverview ? "overview" : "single"}`}>
                 {(fileType === "NXlauetof" ? lauetofPanels : panels)
                   .map((panel, i) => ({ panel, i }))
-                  .filter(({ i }) => viewMode === "overview" || i === viewMode)
+                  .filter(({ i }) =>
+                    viewMode === "overview" ? overviewIndices.includes(i) : i === viewMode
+                  )
                   .map(({ panel, i }) => {
                     const img = detectorImages[i];
                     if (!img) return null;
